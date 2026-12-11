@@ -1,32 +1,32 @@
-# Carry measurement — daily report 2026-12-10 (generated 2026-12-10T00:26:06Z)
+# Carry measurement — daily report 2026-12-11 (generated 2026-12-11T00:25:58Z)
 
-## Latest day: 2026-12-09 (UTC)
+## Latest day: 2026-12-10 (UTC)
 
 | metric | value |
 |---|---|
-| BIP funding APR | +5.77% (24/24 hours) |
-| BIT front basis APR | +8.24% (BIT-24DEC26-CDE, 15.2 dte, 24 hrs) |
-| spread gross | -2.47% |
-| cost drag | +3.23% |
-| **spread net** | **-5.71%** |
-| Cboe PBT funding APR (cross-check) | -0.99% |
-| CME front basis APR (cross-check, BTCZ26.CME) | -104.40% |
-| 4-week T-bill | +4.17% |
+| BIP funding APR | +9.09% (24/24 hours) |
+| BIT front basis APR | +7.08% (BIT-24DEC26-CDE, 14.2 dte, 24 hrs) |
+| spread gross | +2.01% |
+| cost drag | +3.28% |
+| **spread net** | **-1.27%** |
+| Cboe PBT funding APR (cross-check) | +5.95% |
+| CME front basis APR (cross-check, BTCZ26.CME) | +131.30% |
+| 4-week T-bill | +4.18% |
 
 ## Running evaluation (pre-registered; see PREREG.md)
 
-- Days logged: 98 of 60 target; complete days (≥20h): 91; days with a spread: 91
-- Mean net spread: -3.26% (Newey-West 95% CI -4.88% to -1.64%, t=-3.95)
-- Mean gross spread: -1.06%; days net-positive: +21.98%
-- Daily Sharpe of net spread: -0.691; PSR(SR*=0): 0.000
-- Hours observed: 2226 / 2310 (84 missing)
+- Days logged: 99 of 60 target; complete days (≥20h): 92; days with a spread: 92
+- Mean net spread: -3.24% (Newey-West 95% CI -4.84% to -1.64%, t=-3.96)
+- Mean gross spread: -1.03%; days net-positive: +21.74%
+- Daily Sharpe of net spread: -0.690; PSR(SR*=0): 0.000
+- Hours observed: 2250 / 2334 (84 missing)
 
 ## Kill / go criteria status
 
-- ✅ ≥60 complete days: 91/60
+- ✅ ≥60 complete days: 92/60
 - ✅ missing hours ≤ 20%: 3.6% missing
-- ⏳ mean net spread ≥ 2%: -3.26%
-- ⏳ Newey-West 95% CI excludes 0: low -4.88%
+- ⏳ mean net spread ≥ 2%: -3.24%
+- ⏳ Newey-West 95% CI excludes 0: low -4.84%
 - ⏳ days net-positive ≥ 60%: 22%
 - ⏳ verdict: KILL: no tradeable spread — publish the dataset, do not trade
 
@@ -34,7 +34,6 @@
 
 | date | hrs | funding | basis | net | cboe | cme |
 |---|---|---|---|---|---|---|
-| 2026-12-01 | 24 | +2.63% | +7.30% | -7.29% | -2.07% | -24.69% |
 | 2026-12-02 | 24 | +7.63% | +7.53% | -2.55% | +0.76% | +3.48% |
 | 2026-12-03 | 24 | +7.59% | +6.71% | -2.00% | -10.50% | +227.75% |
 | 2026-12-04 | 23 | +9.86% | +6.06% | +0.70% | -8.58% | +129.97% |
@@ -43,4 +42,5 @@
 | 2026-12-07 | 24 | +5.51% | +9.24% | -7.07% | +6.35% | -43.45% |
 | 2026-12-08 | 24 | +11.61% | +7.51% | +0.75% | +7.82% | -1.47% |
 | 2026-12-09 | 24 | +5.77% | +8.24% | -5.71% | -0.99% | -104.40% |
-| 2026-12-10 | 1 | +13.14% | +5.68% | +4.32% | n/a | -4.99% |
+| 2026-12-10 | 24 | +9.09% | +7.08% | -1.27% | +5.95% | +131.30% |
+| 2026-12-11 | 1 | +2.63% | +6.45% | -7.20% | n/a | +10.97% |
