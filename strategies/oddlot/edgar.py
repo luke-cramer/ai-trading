@@ -6,7 +6,7 @@ import os
 import re
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from harness import http, rawlog
 from strategies.oddlot import tables as T
@@ -72,11 +72,14 @@ def submissions(cik: str, at: datetime) -> dict:
 
 
 def listing(sub: dict) -> tuple[str, str]:
-    """First ticker on a national exchange, with that exchange. ('', '') when the issuer has none."""
-    for ticker, exchange in zip(sub.get("tickers") or [], sub.get("exchanges") or []):
-        if exchange in LISTED:
-            return ticker, exchange
-    return "", ""
+    """The common share's ticker where one is obvious, else the first listed one. ('', '') when nothing is listed."""
+    listed = [(t, e) for t, e in zip(sub.get("tickers") or [], sub.get("exchanges") or []) if e in LISTED]
+    return next((x for x in listed if "-" not in x[0]), listed[0] if listed else ("", ""))
+
+
+def ticker_is_certain(tickers: str) -> bool:
+    """One plain ticker. Hyphens mark warrants, units, preferreds and share classes."""
+    return sum("-" not in t for t in tickers.split()) == 1
 
 
 def domicile(sub: dict) -> str:
@@ -88,6 +91,13 @@ def amendments(sub: dict, since: str) -> list[dict]:
     r = sub["filings"]["recent"]
     return [dict(date=d, accession=a) for f, d, a in zip(r["form"], r["filingDate"], r["accessionNumber"])
             if f == "SC TO-I/A" and d >= since]
+
+
+def offers_open_around(sub: dict, day: str, days: int) -> int:
+    """Initial tender filings by this issuer in the run-up to a date, whatever security they were for."""
+    r = sub["filings"]["recent"]
+    start = (date.fromisoformat(day) - timedelta(days=days)).isoformat()
+    return sum(f == "SC TO-I" and start <= d <= day for f, d in zip(r["form"], r["filingDate"]))
 
 
 def can_read_documents() -> bool:

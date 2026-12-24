@@ -1,4 +1,4 @@
-"""Pull offer terms and results out of filing text with fixed patterns. Anything ambiguous returns None and goes to a human."""
+"""Pull offer terms and results out of filing text. A wrong value is worse than none, so any doubt returns None for a person."""
 from __future__ import annotations
 
 import html
@@ -12,23 +12,30 @@ RANGES = (
     re.compile(rf"not (?:greater|more) than {MONEY}(?: per \w+)?,? (?:nor|and not|or) less than {MONEY}", re.I),
     re.compile(rf"not less than {MONEY}(?: per \w+)?,? (?:nor|and not|or) (?:greater|more) than {MONEY}", re.I),
 )
+LOOSE_RANGE = re.compile(rf"(?:between|from) {MONEY}(?: per \w+)? (?:and|to) {MONEY}", re.I)
 FIXED = re.compile(rf"(?:at a|for a|at the) (?:fixed )?(?:cash )?(?:purchase )?price (?:of|equal to) {MONEY}(?: net)? per", re.I)
+PER_SHARE = re.compile(rf"{MONEY}(?: net)? per (?:share|ordinary share|common share|ADS)", re.I)
+# Par values and market quotes in the introduction are not offer prices.
+NOT_OFFER_PRICE = re.compile(r"par value(?: of)? \$[\d.,]+ per share|(?:closing|last|reported)[^$]{0,200}\$[\d.,]+ per share", re.I)
 EXPIRY = re.compile(rf"\bexpires? (?:at|on|one minute|,).{{0,90}}?{DATE}", re.I)
-ODD_LOT = re.compile(r"odd lots?\b", re.I)
-PRIORITY = re.compile(r"(?:not (?:be )?subject to proration|without proration|priority|first,? (?:from )?all)", re.I)
+ODD_LOT = re.compile(r"odd[- ]lots?\b|(?:fewer|less) than (?:100|one hundred) shares", re.I)
+PRIORITY = re.compile(r"not (?:be )?subject to proration|without proration|(?:before|prior to) (?:any )?proration|(?:purchased?|accepted|buy) first"
+                      r"|first,? (?:from )?all", re.I)
 NO_PRIORITY = re.compile(
-    r"\b(?:no|not give any|not provide(?: any)?|not receive(?: any)?|without) (?:odd lot )?(?:priority|preference|preferential)"
-    r"|odd lots?\W+(?:\w+ ){0,6}(?:will|are|shall) (?:also )?(?:be )?(?:subject to proration|prorated)"
-    r"|(?:not|nor) (?:be )?exempt(?:ed)? from proration", re.I)
-HELD_SINCE = re.compile(rf"(?:odd lots?|fewer than 100)[^.]{{0,200}}?as of (?:the close of business on )?{DATE}", re.I)
-PAID = re.compile(rf"(?:accepted for (?:purchase|payment)|has purchased|will purchase|purchased).{{0,300}}?price of {MONEY}", re.I)
+    r"\b(?:no|not|nor|neither|never|without)\b(?:\W+\w+){0,6}?\W+(?:priority|preference|preferential|exempt\w*)"
+    r"|(?:odd[- ]lots?|(?:fewer|less) than 100 shares)\W+(?:\w+\W+){0,8}?(?:subject to|will be|are|be) (?:pro[- ]?ration|prorated)", re.I)
+# Standard wording that limits a priority that does exist.
+BENIGN = re.compile(r"not qualify for this (?:priority|preference)|because of the odd[- ]lot priority", re.I)
+HELD = re.compile(rf"\b(?:as of|since|on or before|prior to|at) (?:the )?(?:close of business )?(?:on )?{DATE}", re.I)
 FINAL = re.compile(r"final results", re.I)
-TERMINATED = re.compile(r"(?:has|have) (?:terminated|withdrawn) the (?:tender )?offer|(?:tender )?offer (?:has been|was) (?:terminated|withdrawn)", re.I)
+NOT_FINAL = re.compile(r"preliminary|(?:will|to|expects? to|intends? to) (?:be )?announced?|(?:has|have|been|hereby) (?:been )?extend(?:s|ed)", re.I)
+ENDED = re.compile(r"(?:has|have) (?:terminated|withdrawn)|termination of the (?:tender )?offer|offer (?:has been|was) (?:terminated|withdrawn)", re.I)
 NAV_PRICED = re.compile(r"\d(?:\.\d+)?% of (?:the )?(?:\w+'s )?(?:net asset value|NAV)", re.I)
 COMMON = re.compile(r"common stock|common shares|ordinary shares|american depositary", re.I)
 PREFERRED = re.compile(r"preferred (?:stock|shares)", re.I)
-TITLE_CHARS = 6000   # the cover page names the security sought
-NEAR = 400   # characters around "odd lot" searched for the priority language
+COVER = 6000    # characters of cover page that name the security sought
+HEAD = 14000    # cover plus introduction, where the offer price is stated; later prices may be old deals or examples
+NEAR = 400      # characters around an odd-lot mention searched for priority and holding dates
 
 
 def plain(raw: str) -> str:
@@ -49,45 +56,60 @@ def _iso(s: str) -> str:
     return datetime.strptime(s, "%B %d, %Y").strftime("%Y-%m-%d")
 
 
+def _near_odd_lots(text: str) -> list[str]:
+    return [text[max(0, m.start() - NEAR):m.end() + NEAR] for m in ODD_LOT.finditer(text)]
+
+
 def odd_lot_priority(text: str) -> bool | None:
-    near = [text[max(0, m.start() - NEAR):m.end() + NEAR] for m in ODD_LOT.finditer(text)]
+    near = _near_odd_lots(text)
     if not near:
         return False
-    if any(NO_PRIORITY.search(n) for n in near):
+    if any(NO_PRIORITY.search(BENIGN.sub(" ", n)) for n in near):
         return None
     return True if any(PRIORITY.search(n) for n in near) else None
 
 
+def held_since(text: str, expires: str | None) -> str | None:
+    """'' when no date before expiry sits near the odd-lot wording; None when one does, because its meaning needs reading."""
+    dates = [_iso(d) for n in _near_odd_lots(text) for d in HELD.findall(n)]
+    return None if any(not expires or d < expires for d in dates) else ""
+
+
 def security(text: str) -> str | None:
-    head = text[:TITLE_CHARS]
-    if PREFERRED.search(head):
+    cover = text[:COVER]
+    if PREFERRED.search(cover):
         return None
-    return "common" if COMMON.search(head) else None
+    return "common" if COMMON.search(cover) else None
+
+
+def _price(text: str) -> tuple[str | None, float | None, float | None]:
+    head = text[:HEAD]
+    if NAV_PRICED.search(head[:COVER]):
+        return "nav", None, None
+    ranges = [tuple(sorted((_money(a), _money(b)))) for p in RANGES for a, b in p.findall(head)]
+    if ranges:
+        span = _single(ranges)
+        return ("dutch", *span) if span else (None, None, None)
+    price = _single([_money(x) for x in FIXED.findall(head)])
+    if price is None or LOOSE_RANGE.search(head) or any(_money(x) != price for x in PER_SHARE.findall(NOT_OFFER_PRICE.sub(" ", head))):
+        return None, None, None
+    return "fixed", price, price
 
 
 def terms(raw: str, filed: str) -> dict:
-    """security, kind, price_low, price_high, expires, odd_lot, held_since. Missing or conflicting fields are None."""
+    """security, kind, price_low, price_high, expires, odd_lot, held_since. Missing or doubtful fields are None."""
     text = plain(raw)
-    ranges = [tuple(sorted((_money(a), _money(b)))) for p in RANGES for a, b in p.findall(text)]
-    fixed = [_money(x) for x in FIXED.findall(text)]
-    span, price = _single(ranges), _single(fixed)
-    if NAV_PRICED.search(text[:TITLE_CHARS]):
-        kind, low, high = "nav", None, None
-    elif ranges:
-        kind, low, high = ("dutch", *span) if span else (None, None, None)
-    else:
-        kind, low, high = ("fixed", price, price) if price else (None, None, None)
-    dates = [_iso(d) for d in EXPIRY.findall(text)]
-    expires = _single([d for d in dates if d > filed])
-    held = [d for d in map(_iso, HELD_SINCE.findall(text)) if not expires or d < expires]
+    kind, low, high = _price(text)
+    expires = _single([d for d in map(_iso, EXPIRY.findall(text)) if d > filed])
     return dict(security=security(text), kind=kind, price_low=low, price_high=high, expires=expires,
-                odd_lot=odd_lot_priority(text), held_since=min(held) if held else "")
+                odd_lot=odd_lot_priority(text), held_since=held_since(text, expires))
 
 
-def outcome(raw: str) -> dict | None:
-    """Status and price from a final-results or termination amendment, else None."""
+def result(raw: str, low: float | None, high: float | None) -> tuple[str, float | None]:
+    """('paid', price), ('nothing', None), or ('check', None) for anything that may be a result but is not beyond doubt."""
     text = plain(raw)
-    if FINAL.search(text):
-        price = _single([_money(x) for x in PAID.findall(text)])
-        return dict(status="paid", price=price) if price else None
-    return dict(status="terminated", price=None) if TERMINATED.search(text) else None
+    if not FINAL.search(text):
+        return ("check" if ENDED.search(text) else "nothing"), None
+    price = _single([_money(x) for x in PER_SHARE.findall(NOT_OFFER_PRICE.sub(" ", text))])
+    sure = price is not None and low is not None and low <= price <= high and not NOT_FINAL.search(text) and not ENDED.search(text)
+    return ("paid", price) if sure else ("check", None)

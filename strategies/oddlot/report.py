@@ -1,4 +1,5 @@
-"""Recompute the paper ledger, write reports/oddlot/latest.md, and post only when something changed."""
+"""Recompute the paper ledger, write reports/oddlot/latest.md, and post only when something changed.
+Without posting nothing is written either, so a look on a laptop cannot swallow an alert."""
 from __future__ import annotations
 
 import math
@@ -11,7 +12,7 @@ import pandas as pd
 from harness import alerts
 from harness.clock import iso, now
 from harness.stats import newey_west_mean, probabilistic_sharpe
-from strategies.oddlot import paper, prereg
+from strategies.oddlot import ingest, paper, prereg
 from strategies.oddlot import tables as T
 
 REPORT = Path("reports/oddlot/latest.md")
@@ -24,23 +25,27 @@ def load() -> dict[str, pd.DataFrame]:
 
 def gaps(d: dict[str, pd.DataFrame], ledger: list[dict], at: datetime) -> list[tuple[dict, str]]:
     """Records a person has to complete. Unfilled losers would flatter the result, so these block a verdict."""
-    first = {r["accession"]: r for r in paper.entry_terms(d["terms"]).to_dict("records")} if len(d["terms"]) else {}
-    ended = set(d["outcomes"]["accession"])
+    first = paper.entry_terms(d["terms"], d["outcomes"])
+    ended = {r["accession"]: r for r in paper.latest(d["outcomes"]).to_dict("records")} if len(d["outcomes"]) else {}
     entered = {r["accession"] for r in ledger}
+    waiting = {r["accession"] for r in ledger if r["arm"] == "worst" and r["status"] == "open"}
     today, overdue = at.strftime("%Y-%m-%d"), (at - timedelta(days=prereg.OVERDUE_DAYS)).strftime("%Y-%m-%d")
     out = []
     for o in d["offers"].to_dict("records"):
-        t = first.get(o["accession"])
+        t, end = first.get(o["accession"]), ended.get(o["accession"])
         why = paper.ineligible(o, t)
         if why == "needs terms":
             out.append((o, why))
-        if why:
+        if why or paper.split_during(o, t, d["prices"], end):
             continue
-        p = d["prices"][(d["prices"]["ticker"] == o["ticker"]) & (d["prices"]["date"] > o["date"])]["date"]
-        cutoff = paper.last_entry_date(t["expires"])
-        if o["accession"] not in entered and cutoff > o["date"] and (p.empty or p.max() < min(cutoff, overdue)) and today > o["date"]:
-            out.append((o, "no closes stored"))
-        if o["accession"] in entered and o["accession"] not in ended and t["expires"] < overdue:
+        closes = paper.closes_for(o, t, d["prices"])
+        seen = closes.index[-1] if len(closes) else o["date"]
+        last = min(paper.last_entry_date(t["expires"]), end["date"] if end else "9999-12-31", overdue)
+        if o["accession"] not in entered and seen < last and last > o["date"] and today > o["date"]:
+            out.append((o, "closes missing"))
+        if o["accession"] in waiting and end and end["date"] < overdue:
+            out.append((o, "terminated, no later close"))
+        if o["accession"] in waiting and not end and t["expires"] < overdue:
             out.append((o, "result overdue"))
     return out
 
@@ -59,24 +64,39 @@ def evaluation(d: dict[str, pd.DataFrame], ledger: list[dict], at: datetime) -> 
     return dict(entries=len(rows), early_entries=sum(r["date"] <= prereg.EARLY_CHECK for r in rows), resolved=len(done),
                 mean_net=mean, low_95=mean - prereg.T_CRIT * se, share_positive=sum(n > 0 for n in nets) / len(nets) if nets else math.nan,
                 total_net=sum(nets), net_per_year=sum(nets) / years, psr=probabilistic_sharpe(nets)[1],
-                gaps=sum(o["date"] >= prereg.REGISTERED for o, _ in gaps(d, ledger, at)))
+                gaps=sum(prereg.REGISTERED <= o["date"] <= end for o, _ in gaps(d, ledger, at)), accessions=[r["accession"] for r in done])
 
 
 def _money(v) -> str:
     return "" if v == "" else f"{float(v):,.2f}"
 
 
-def _status(o: dict, t: dict | None, entered: set, ended: set) -> str:
+def final_verdict(ev: dict, at: datetime) -> str:
+    """The stored verdict once there is one, otherwise today's."""
+    stored = T.VERDICTS.read()
+    return stored.iloc[0]["verdict"] if len(stored) else prereg.verdict(ev, at.strftime("%Y-%m-%d"))
+
+
+def _store_verdict(verdict: str, ev: dict, at: datetime) -> None:
+    if verdict.startswith(prereg.FINAL) and not len(T.VERDICTS.read()):
+        T.VERDICTS.append([{k: ev[k] for k in ("resolved", "mean_net", "low_95", "share_positive", "net_per_year", "psr")}
+                           | dict(date=at.strftime("%Y-%m-%d"), verdict=verdict, accessions=" ".join(ev["accessions"]), recorded_at=iso(at))])
+
+
+def _status(o: dict, t: dict | None, entered: set, ended: set, split: bool) -> str:
     why = paper.ineligible(o, t)
     if why:
         return why
+    if split:
+        return "left out: share split during the offer"
     if o["accession"] in entered:
         return "paper position"
     return "ended, no entry" if o["accession"] in ended else "qualifies, no entry yet"
 
 
-def render(d: dict[str, pd.DataFrame], ledger: list[dict], ev: dict, verdict: str, todo: list, at: datetime) -> str:
-    first = {r["accession"]: r for r in paper.entry_terms(d["terms"]).to_dict("records")} if len(d["terms"]) else {}
+def render(d: dict[str, pd.DataFrame], ledger: list[dict], ev: dict, verdict: str, todo: list, unread: list, at: datetime) -> str:
+    first = paper.entry_terms(d["terms"], d["outcomes"])
+    last = {r["accession"]: r for r in paper.latest(d["outcomes"]).to_dict("records")} if len(d["outcomes"]) else {}
     entered = {r["accession"] for r in ledger if r["arm"] == "worst"}
     ended = set(d["outcomes"]["accession"])
     na = lambda v, f: "n/a" if v != v else format(v, f)
@@ -87,7 +107,9 @@ def render(d: dict[str, pd.DataFrame], ledger: list[dict], ev: dict, verdict: st
            f"- Mean net per offer: ${na(ev['mean_net'], ',.2f')}, 95% lower bound ${na(ev['low_95'], ',.2f')}",
            f"- Offers with a profit: {na(ev['share_positive'], '.0%')}, total net ${ev['total_net']:,.2f}", "",
            "## Needs a person", ""]
-    out += [f"- {o['ticker']} filed {o['date']}: {why}. [{o['accession']}]({o['url']})" for o, why in todo] or ["Nothing."]
+    out += [f"- {o['ticker']} filed {o['date']}: {why}. [{o['accession']}]({o['url']})" for o, why in todo]
+    out += [f"- {a['ticker']} amendment of {a['date']}: check for a result. [{a['accession']}]({a['url']})" for a in unread]
+    out += [] if todo or unread else ["Nothing."]
     out += ["", "## Paper positions", "",
            "`worst` assumes the lowest price in the range and is the registered test. `mid` is descriptive only.", "",
            "| Entry | Ticker | Arm | Close | Cost | Expected net | Status | Net |", "|---|---|---|---|---|---|---|---|"]
@@ -97,7 +119,7 @@ def render(d: dict[str, pd.DataFrame], ledger: list[dict], ev: dict, verdict: st
     for o in sorted(d["offers"].to_dict("records"), key=lambda o: o["date"], reverse=True):
         t = first.get(o["accession"])
         span = "" if not t or not t["price_low"] else t["price_low"] if t["price_low"] == t["price_high"] else f"{t['price_low']} to {t['price_high']}"
-        out.append(f"| {o['date']} | {o['ticker']} | {span} | {t['expires'] if t else ''} | {_status(o, t, entered, ended)} | [{o['accession']}]({o['url']}) |")
+        out.append(f"| {o['date']} | {o['ticker']} | {span} | {t['expires'] if t else ''} | {_status(o, t, entered, ended, bool(t) and paper.split_during(o, t, d["prices"], last.get(o["accession"])))} | [{o['accession']}]({o['url']}) |")
     return "\n".join(out) + "\n"
 
 
@@ -113,19 +135,24 @@ def run(at: datetime | None = None, post: bool = True) -> Path:
     before = {(r["accession"], r["arm"]): r["status"] for r in T.LEDGER.read().to_dict("records")}
     ledger = paper.simulate(**d)
     ev, todo = evaluation(d, ledger, at), gaps(d, ledger, at)
-    verdict = prereg.verdict(ev, at.strftime("%Y-%m-%d"))
+    unread = ingest.unread_amendments(at)
+    verdict = final_verdict(ev, at)
+    text = render(d, ledger, ev, verdict, todo, unread, at)
+    if not post:
+        print(text)
+        return REPORT
     changed = [r for r in ledger if r["arm"] == "worst" and before.get((r["accession"], "worst")) != r["status"]]
     was = previous_verdict()
     T.LEDGER.replace([r | dict(computed_at=iso(at)) for r in ledger])
     REPORT.parent.mkdir(parents=True, exist_ok=True)
-    REPORT.write_text(render(d, ledger, ev, verdict, todo, at))
-    if post:
-        for r in changed:
-            alerts.send(f"oddlot paper: {r['ticker']} {r['status']}, cost ${r['cost_usd']:,.2f}, "
-                        + (f"expected net ${r['expected_net_usd']:,.2f}" if r["status"] == "open" else f"net ${r['net_usd']:,.2f}"))
-        # A final verdict repeats every Monday until the build is closed: carry's KILL went unread for six weeks.
-        if verdict != was or (verdict.startswith(prereg.FINAL) and at.weekday() == 0):
-            alerts.send(f"oddlot verdict: {verdict}", level="warn" if verdict.startswith(prereg.FINAL) else "info")
-        if todo and at.weekday() == 0:
-            alerts.send("oddlot: records to complete:\n" + "\n".join(f"{o['ticker']} {o['accession']} {why}" for o, why in todo), level="warn")
+    REPORT.write_text(text)
+    _store_verdict(verdict, ev, at)
+    for r in changed:
+        alerts.send(f"oddlot paper: {r['ticker']} {r['status']}, cost ${r['cost_usd']:,.2f}, "
+                    + (f"expected net ${r['expected_net_usd']:,.2f}" if r["status"] == "open" else f"net ${r['net_usd']:,.2f}"))
+    # A final verdict repeats every Monday until the build is closed: carry's KILL went unread for six weeks.
+    if verdict != was or (verdict.startswith(prereg.FINAL) and at.weekday() == 0):
+        alerts.send(f"oddlot verdict: {verdict}", level="warn" if verdict.startswith(prereg.FINAL) else "info")
+    if todo and at.weekday() == 0:
+        alerts.send("oddlot: records to complete:\n" + "\n".join(f"{o['ticker']} {o['accession']} {why}" for o, why in todo), level="warn")
     return REPORT

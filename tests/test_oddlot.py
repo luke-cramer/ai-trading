@@ -12,13 +12,13 @@ AT = datetime(2027, 3, 1, 22, tzinfo=timezone.utc)
 ACC = "0000000001-27-000001"
 OFFER = dict(date="2027-01-04", accession=ACC, cik="1", name="Acme", ticker="ACME", tickers="ACME", exchange="NYSE", domicile="DE",
              url="u", first_seen="x")
-TERMS = dict(date="2027-01-04", accession=ACC, security="common", kind="dutch", price_low="10", price_high="12", expires="2027-02-02",
+TERMS = dict(date="2027-01-04", accession=ACC, ticker="ACME", security="common", kind="dutch", price_low="10", price_high="12", expires="2027-02-02",
              odd_lot="1", held_since="", source="manual", source_url="u", note="", recorded_at="2027-01-05T00:00:00Z")
 
 
 def _closes(values, start="2027-01-04"):
     return pd.DataFrame(dict(date=pd.bdate_range(start, periods=len(values)).strftime("%Y-%m-%d"), ticker="ACME",
-                             close=[str(v) for v in values], fetched_at="x"))
+                             close=[str(v) for v in values], split="", fetched_at="x"))
 
 
 def _outcome(**kw):
@@ -84,7 +84,20 @@ def test_terminated_offer_sells_at_the_next_close_and_stays_open_until_there_is_
     ended = _outcome(date="2027-01-06", status="terminated", price="")
     assert _worst(_data(_closes([9, 9, 9]), outcomes=[ended]))[0]["status"] == "open"
     r = _worst(_data(_closes([9, 9, 9, 6]), outcomes=[ended]))[0]
-    assert r["exit_date"] == "2027-01-07" and r["exit_price"] == 6 and r["net_usd"] < -290
+    cost = 99 * 9.045
+    assert r["exit_date"] == "2027-01-07" and r["exit_price"] == 6
+    assert r["net_usd"] == pytest.approx(99 * 5.97 - 38 - cost - cost * 0.04 * (2 + 14) / 365, abs=0.01)   # the fee applies here too
+
+
+def test_stock_that_stopped_trading_uses_the_recorded_sale_price():
+    ended = _outcome(date="2027-01-06", status="terminated", price="1")
+    assert _worst(_data(_closes([9, 9, 9]), outcomes=[ended]))[0]["exit_price"] == 1
+
+
+def test_split_during_the_offer_leaves_it_out():
+    p = _closes([9.9, 9.9, 4.98, 4.98])
+    p.loc[2, "split"] = "2.0"
+    assert paper.simulate(**_data(p)) == []
 
 
 # ---------- eligibility ----------
@@ -104,8 +117,10 @@ def test_foreign_issuers_are_out_before_anyone_fills_in_terms():
 def test_entry_keeps_first_terms_unless_a_row_is_marked_correction():
     raised = TERMS | dict(price_low="15", recorded_at="2027-01-20T00:00:00Z", note="amended")
     fixed = raised | dict(note="correction: typo")
-    assert paper.entry_terms(pd.DataFrame([TERMS, raised]))["price_low"].tolist() == ["10"]
-    assert paper.entry_terms(pd.DataFrame([TERMS, fixed]))["price_low"].tolist() == ["15"]
+    low = lambda rows, *outcomes: paper.entry_terms(pd.DataFrame(rows), pd.DataFrame(outcomes))[ACC]["price_low"]
+    assert low([TERMS, raised]) == "10"
+    assert low([TERMS, fixed]) == low([TERMS, fixed | dict(note="Correction: typo")]) == "15"
+    assert low([TERMS, fixed], _outcome(recorded_at="2027-01-19T00:00:00Z")) == "10"      # too late, the result was known
 
 
 # ---------- parsing ----------
@@ -122,7 +137,7 @@ def test_dutch_offer_terms():
 
 def test_required_holding_date_is_caught_but_expiry_date_is_not_one():
     held = ODD + 'An odd lot holder must own fewer than 100 shares as of the close of business on September 22, 2026 and tender all.'
-    assert extract.terms(DUTCH + held, "2026-12-18")["held_since"] == "2026-09-22"
+    assert extract.terms(DUTCH + held, "2026-12-18")["held_since"] is None      # a person reads the date
     assert extract.terms(DUTCH + ODD + "An odd lot holder is one who owns fewer than 100 shares as of January 19, 2027.", "2026-12-18")["held_since"] == ""
 
 
@@ -139,10 +154,52 @@ def test_nav_priced_fund_is_complete_but_out():
     assert t["kind"] == "nav" and ingest.complete(t)
 
 
-def test_outcomes():
-    assert extract.outcome("Final results: the Company accepted for purchase 1,000 shares at a purchase price of $10.25 per share.") == dict(status="paid", price=10.25)
-    assert extract.outcome("The Company has terminated the Offer.")["status"] == "terminated"
-    assert extract.outcome("The Company has extended the Offer.") is None
+@pytest.mark.parametrize("text", [
+    "Odd lots will not be given priority.", "Holders of odd lots will not have priority over others, who are purchased first.",
+    "Odd lot holders are not entitled to any priority. Shares are accepted before proration.", '"Odd lots" means fewer than 100 shares.'])
+def test_denied_or_unstated_priority_is_never_true(text):
+    assert extract.odd_lot_priority(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Odd-lot holders will be purchased first.", "Holders of fewer than 100 shares will be accepted first, without proration.",
+    "Odd lots are accepted before any proration. Owners of 100 shares or more do not qualify for this preference."])
+def test_priority_wordings_are_recognised(text):
+    assert extract.odd_lot_priority(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "Offer to purchase common stock for $15.00 per share. In May an insider sold at a price of $19.50 per share.",
+    "Offer to purchase common stock between $28.00 and $32.00. For example, at a price of $32.00 per share we would buy fewer.",
+    "Offer at a price of $15.00 per share. The purchase price was raised from $14.00 per share."])
+def test_conflicting_prices_give_no_price(text):
+    assert extract.terms(text, "2026-12-18")["kind"] is None
+
+
+def test_par_value_and_market_quotes_do_not_hide_a_fixed_price():
+    text = "Common Stock, par value $0.01 per share, at a price of $2.50 per share. The last reported sale price was $0.658 per share."
+    assert extract.terms(text, "2026-12-18")["price_low"] == 2.5
+
+
+RESULT = "Final results of the offer. The Company accepted for purchase 7,619,047 shares at $10.50 per share, for an aggregate purchase price of $80.0 million."
+
+
+def test_result_takes_the_per_share_price_never_the_total():
+    assert extract.result(RESULT, 9.95, 10.95) == ("paid", 10.5)
+
+
+@pytest.mark.parametrize("text", [
+    RESULT.replace("10.50", "12.00"),                                            # outside the range
+    RESULT + " A prior offer was completed at $14.00 per share.",
+    RESULT.replace("Final", "Preliminary") + " Final results will be announced later.",
+    "The offer has been extended. Final results of proration will be announced. We pay $10.50 per share.",
+    "The Company has terminated the Offer."])
+def test_doubtful_results_go_to_a_person(text):
+    assert extract.result(text, 9.95, 10.95) == ("check", None)
+
+
+def test_routine_amendment_is_no_result():
+    assert extract.result("Item 12 is amended to add an exhibit.", 9.95, 10.95) == ("nothing", None)
 
 
 # ---------- EDGAR ----------
@@ -154,6 +211,12 @@ def test_search_hits_and_domicile_fallback():
     assert total == 1 and hits[0]["name"] == "Bark, Inc." and hits[0]["tickers"] == ["BARK", "BARK-WT"]
     assert edgar.domicile(dict(stateOfIncorporation="", addresses=dict(business=dict(stateOrCountry="NY")))) == "NY"
     assert edgar.domicile({}) == ""
+
+
+def test_common_ticker_is_preferred_and_doubt_is_flagged():
+    assert edgar.listing(dict(tickers=["X-PA", "X"], exchanges=["NYSE", "NYSE"])) == ("X", "NYSE")
+    assert edgar.ticker_is_certain("BARK BARK-WT")
+    assert not edgar.ticker_is_certain("PRIF-PD PRIF-PK") and not edgar.ticker_is_certain("GOOG GOOGL")
 
 
 # ---------- evaluation ----------
@@ -188,35 +251,39 @@ def test_offers_before_registration_never_count():
 def test_too_few_entries_kills_and_gaps_hold():
     few = _eval(_ledger([70, 80]))
     assert prereg.verdict(few, "2027-12-31").startswith("KILL")
+    assert prereg.verdict(few | dict(gaps=1), "2027-12-31").startswith("on hold")
     assert prereg.verdict(few | dict(gaps=1), "2028-12-31").startswith("on hold")
 
 
 def test_gaps_list_missing_terms_closes_and_results():
     why = lambda d: [w for _, w in report.gaps(d, paper.simulate(**d), datetime(2027, 4, 1, tzinfo=timezone.utc))]
     assert why(_data(_closes([9]), terms=[])) == ["needs terms"]
-    assert why(_data(_closes([9])[:0])) == ["no closes stored"]
+    assert why(_data(_closes([9])[:0])) == ["closes missing"]
     assert why(_data(_closes([9, 9, 9]))) == ["result overdue"]
     assert why(_data(_closes([9, 9, 9]), outcomes=[_outcome()])) == []
+    ended = _outcome(date="2027-01-07", status="terminated", price="")
+    assert why(_data(_closes([9, 9, 9]), outcomes=[ended])) == ["terminated, no later close"]
+    assert why(_data(_closes([9.95] * 4), outcomes=[ended])) == []      # ended before any trade, nothing to complete
 
 
 # ---------- end to end ----------
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
-    for t in (T.OFFERS, T.AMENDMENTS, T.TERMS, T.OUTCOMES, T.PRICES, T.LEDGER):
+    for t in (T.OFFERS, T.AMENDMENTS, T.TERMS, T.READS, T.OUTCOMES, T.PRICES, T.LEDGER, T.VERDICTS):
         monkeypatch.setattr(t, "dir", tmp_path / t.dir.name)
     monkeypatch.setattr(report, "REPORT", tmp_path / "latest.md")
     sent = []
     monkeypatch.setattr(report.alerts, "send", lambda text, level="info": sent.append(text))
     hit = dict(accession=ACC, form="SC TO-I", date="2027-01-04", cik="1", name="Acme", tickers=["ACME"])
     sub = dict(tickers=["ACME"], exchanges=["NYSE"], stateOfIncorporation="DE",
-               filings=dict(recent=dict(form=["SC TO-I/A"], filingDate=["2027-02-04"], accessionNumber=["amend-1"])))
+               filings=dict(recent=dict(form=["SC TO-I/A", "SC TO-I"], filingDate=["2027-02-04", "2027-01-04"], accessionNumber=["amend-1", ACC])))
     docs = {ACC: DUTCH.replace("January 19", "February 2") + ODD, "amend-1": "Final results. It accepted for purchase 10 shares at a price of $10.50 per share."}
     monkeypatch.setattr(ingest.edgar, "search", lambda *a: [hit])
     monkeypatch.setattr(ingest.edgar, "submissions", lambda *a: sub)
     monkeypatch.setattr(ingest.edgar, "filing_text", lambda url, at: docs[url.rsplit("/", 1)[-1].removesuffix(".txt")])
     monkeypatch.setattr(ingest.prices, "fetch", lambda *a: _closes([9, 9, 9]).to_dict("records"))
-    return sent
+    return dict(sent=sent, sub=sub, docs=docs)
 
 
 def test_pipeline_is_idempotent_and_reaches_a_settled_trade(store, monkeypatch):
@@ -228,9 +295,9 @@ def test_pipeline_is_idempotent_and_reaches_a_settled_trade(store, monkeypatch):
     report.run(at=AT)
     ledger = T.LEDGER.read()
     assert ledger[ledger["arm"] == "worst"]["status"].tolist() == ["paid"]
-    n = len(store)
+    n = len(store["sent"])
     report.run(at=AT)
-    assert len(store) == n      # nothing changed, nothing posted
+    assert len(store["sent"]) == n      # nothing changed, nothing posted
     assert "Nothing." in report.REPORT.read_text()
 
 
@@ -238,3 +305,67 @@ def test_without_a_declared_contact_offers_wait_for_a_person(store, monkeypatch)
     monkeypatch.delenv("SEC_USER_AGENT", raising=False)
     s = ingest.run(at=AT)
     assert len(s["needs_terms"]) == 1 and len(s["check_amendments"]) == 1 and len(T.TERMS.read()) == 0
+
+
+def test_failed_downloads_are_retried_next_run(store, monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "test")
+    good = ingest.edgar.filing_text
+
+    def down(url, at):
+        raise RuntimeError("503")
+    monkeypatch.setattr(ingest.edgar, "filing_text", down)
+    assert len(ingest.run(at=AT)["errors"]) == 2
+    monkeypatch.setattr(ingest.edgar, "filing_text", good)
+    ingest.run(at=AT)
+    assert len(T.TERMS.read()) == 1 and T.OUTCOMES.read()["price"].tolist() == ["10.5"]
+
+
+def test_result_is_not_automatic_when_the_issuer_has_two_offers_or_it_comes_early(store, monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "test")
+    r = store["sub"]["filings"]["recent"]
+    r["form"].append("SC TO-I"), r["filingDate"].append("2027-01-20"), r["accessionNumber"].append("other")
+    ingest.run(at=AT)
+    assert len(T.OUTCOMES.read()) == 0 and [a["accession"] for a in ingest.unread_amendments(AT)] == ["amend-1"]
+
+
+def test_closes_are_fetched_until_a_terminated_trade_can_be_sold(store, monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "test")
+    store["docs"]["amend-1"] = "The Company has terminated the Offer."
+    ingest.run(at=AT)
+    T.OUTCOMES.append([_outcome(date="2027-01-06", status="terminated", price="")])
+    monkeypatch.setattr(ingest.prices, "fetch", lambda *a: _closes([9, 9, 9, 6]).to_dict("records"))
+    late = datetime(2027, 6, 1, tzinfo=timezone.utc)
+    assert ingest.run(at=late)["closes"] == 1
+    assert ingest.run(at=late)["closes"] == 0
+    assert _worst(report.load())[0]["exit_price"] == 6
+
+
+def test_final_verdict_is_stored_once_and_looking_writes_nothing(store, monkeypatch):
+    good, bad = _eval(_ledger(list(np.tile([60, 80, 70], 5)))), _eval(_ledger([-900] * 15))
+    monkeypatch.setattr(report, "evaluation", lambda *a: good)
+    report.run(at=AT, post=False)
+    assert len(T.VERDICTS.read()) == 0 and not report.REPORT.exists() and store["sent"] == []
+    report.run(at=AT)
+    monkeypatch.setattr(report, "evaluation", lambda *a: bad)
+    report.run(at=AT)
+    assert T.VERDICTS.read()["verdict"].str.startswith("GO").tolist() == [True]
+    assert "**Verdict:** GO" in report.REPORT.read_text()
+
+
+def test_cli_refuses_bad_dates_and_silent_overwrites(store):
+    from strategies.oddlot.__main__ import main
+    ingest.run(at=AT)
+    base = ["terms", ACC, "--security", "common", "--kind", "fixed", "--low", "10", "--odd-lot", "1", "--url", "u", "--expires"]
+    for bad in (base + ["2/2/2027"], ["outcome", ACC, "--status", "paid", "--price", "10", "--url", "u", "--date", "02-04-2027"]):
+        with pytest.raises(SystemExit):
+            main(bad)
+    assert main(base + ["2027-02-02"]) == 0
+    with pytest.raises(SystemExit):
+        main(base + ["2027-02-03"])
+    assert main(base + ["2027-02-03", "--note", "correction: typo"]) == 0
+
+
+def test_empty_store_runs(store, monkeypatch):
+    monkeypatch.setattr(ingest.edgar, "search", lambda *a: [])
+    assert ingest.run(at=AT)["errors"] == []
+    report.run(at=AT)

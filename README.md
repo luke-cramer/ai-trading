@@ -72,6 +72,7 @@ python3 -m venv .venv && .venv/bin/pip install pandas numpy pytest
 .venv/bin/python -m strategies.oddlot replay
 .venv/bin/python -m strategies.oddlot terms --help     # fill in an offer by hand
 .venv/bin/python -m strategies.oddlot outcome --help   # record how an offer ended
+.venv/bin/python -m strategies.oddlot seen <accession>  # amendment read, no result in it
 .venv/bin/python -m strategies.carry ingest
 .venv/bin/python -m strategies.carry report --no-post
 .venv/bin/python -m strategies.carry replay

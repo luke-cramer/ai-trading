@@ -31,7 +31,7 @@ python3 -m venv .venv && .venv/bin/pip install pandas numpy pytest   # once
 .venv/bin/python -m strategies.carry replay        # recompute daily table from stored CSVs, print stats
 .venv/bin/python -m strategies.carry status        # row counts and newest timestamps
 .venv/bin/python -m strategies.oddlot ingest       # new tender offers, terms, amendments, closes (idempotent)
-.venv/bin/python -m strategies.oddlot terms|outcome --help  # fill in by hand what the parser could not read
+.venv/bin/python -m strategies.oddlot terms|outcome|seen --help  # fill in by hand what the parser could not read
 .venv/bin/python -m strategies.oddlot report       # paper ledger, verdict, reports/oddlot/; posts on changes
 .venv/bin/python -m strategies.oddlot replay       # evaluation + verdict from stored CSVs
 .venv/bin/python -m strategies.taa ingest [--full] # ETF closes/dividends (Tiingo if TIINGO_TOKEN set, else Yahoo)

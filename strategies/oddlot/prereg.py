@@ -34,12 +34,13 @@ FINAL = ("GO", "KILL")
 
 def verdict(ev: dict, today: str) -> str:
     """Wording stays constant between runs so a change always means a new decision."""
-    if today >= EARLY_CHECK and ev["early_entries"] < EARLY_MIN_ENTRIES and not ev["gaps"]:
-        return "KILL: too few qualifying offers"
-    if ev["resolved"] < DECIDE_AT_RESOLVED and today < DECIDE_BY:
+    too_few = today >= EARLY_CHECK and ev["early_entries"] < EARLY_MIN_ENTRIES
+    if not too_few and ev["resolved"] < DECIDE_AT_RESOLVED and today < DECIDE_BY:
         return "not yet, still collecting"
     if ev["gaps"]:
         return "on hold, records are incomplete"
+    if too_few:
+        return "KILL: too few qualifying offers"
     go = (ev["resolved"] >= GO_MIN_RESOLVED and ev["mean_net"] >= GO_MIN_MEAN_USD and ev["low_95"] > 0
           and ev["share_positive"] >= GO_MIN_POSITIVE and ev["net_per_year"] >= GO_MIN_YEARLY_USD and ev["psr"] >= GO_MIN_PSR)
     return "GO to a review with Luke, still no real money" if go else "KILL: registered criteria not met"

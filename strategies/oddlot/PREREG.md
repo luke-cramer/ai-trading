@@ -37,7 +37,8 @@ An offer qualifies when all of these hold:
 
 - **Assumed price:** the fixed price, or the **lowest** price of the range.
 - **Entry:** the first daily close strictly after the filing date, and at least 7 calendar days before the first stated
-  expiry and no later than a result notice, where the expected net profit is at least $20 and at least 1% of cost. One entry per offer. Maximum cost $10,000.
+  expiry and no later than a result notice, where the expected net profit is at least $20 and at least 1% of cost.
+  One entry per offer. Maximum cost $10,000.
 - **Size:** 99 shares, fully paid. No leverage, no options, no shorting.
 - **Exit, offer completed:** 99 shares at the price paid. **Exit, offer terminated:** the first close after the notice.
 - Entry uses the terms as first filed. A row marked `correction` may fix a parsing or typing error, only from the
@@ -75,3 +76,19 @@ Only the `worst` arm and offers filed on or after 2026-12-24 count.
 - Few offers means weak statistics. The dollar and hit-rate tests carry most of the weight.
 - Paper cannot test the broker. A missed odd-lot instruction would leave the shares prorated.
 - An offer the parser cannot read waits for a person. Reports list these so they are not dropped silently.
+
+# Version 2, 2026-12-24, before any price was fetched
+
+An independent review of the code found cases Version 1 left open. No threshold changed. Offers filed from 2026-12-24
+still count, because none had been found, priced or entered when this was written.
+
+- **Terminated offers** pay the $38 fee as well. If the stock never trades again, a person records the sale price and source.
+- **Splits:** an offer with a share split between filing and exit is left out and listed as such.
+- **Ticker:** when an issuer lists several securities, a person confirms the common share's ticker.
+- **Corrections** recorded after the result are ignored.
+- **Automatic results** count only when a final-results filing dated on or after the first stated expiry gives one
+  price per share inside the offer range and the issuer has no other recent offer. Everything else, including every
+  termination, goes to a person.
+- **On hold** also covers a terminated offer with no later close and the early check. Only offers filed up to the
+  decision point can hold a verdict.
+- **The first GO or KILL is stored** with its statistics and never recomputed.
