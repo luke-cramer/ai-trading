@@ -9,7 +9,7 @@ Build complexity is free (built with Claude); recurring cost, capital at risk, a
 - **Paper / logging only.** Nothing touches a live brokerage or real money until Luke says so in a later
   session. **No leverage anywhere in the design, ever** (any future position must be fully collateralized at 1x).
 - **Never handle secrets.** Tell Luke which env vars / repo secrets to set. `.env` is gitignored; keep `.env.example` current.
-- **Build one thing to "running unattended" before touching the next.** #2 carry is closed (KILL, 2026-12-23). What comes next is Luke's pick from `IDEAS.md`.
+- **Build one thing to "running unattended" before touching the next.** #2 carry is closed (KILL, 2026-12-23). Odd-lot tenders is the active build (Luke's pick, 2026-12-23).
 - **Commit small logical batches straight to `main`.** No PRs. Data commits come from the `carry-bot` workflows.
 - **Scheduled jobs are idempotent**, store UTC, dedupe by timestamp, backfill what sources allow on restart. Gaps are recorded, never interpolated.
 - **Small logged data (CSV) is committed** so the dataset survives. Raw I/O of every automated run is gzipped under `data/raw/`.
@@ -30,13 +30,17 @@ python3 -m venv .venv && .venv/bin/pip install pandas numpy pytest   # once
 .venv/bin/python -m strategies.carry check-stale   # exit 1 + alert if newest funding print > 3h old
 .venv/bin/python -m strategies.carry replay        # recompute daily table from stored CSVs, print stats
 .venv/bin/python -m strategies.carry status        # row counts and newest timestamps
+.venv/bin/python -m strategies.oddlot ingest       # new tender offers, terms, amendments, closes (idempotent)
+.venv/bin/python -m strategies.oddlot terms|outcome --help  # fill in by hand what the parser could not read
+.venv/bin/python -m strategies.oddlot report       # paper ledger, verdict, reports/oddlot/; posts on changes
+.venv/bin/python -m strategies.oddlot replay       # evaluation + verdict from stored CSVs
 .venv/bin/python -m strategies.taa ingest [--full] # ETF closes/dividends (Tiingo if TIINGO_TOKEN set, else Yahoo)
 .venv/bin/python -m strategies.taa report          # signals, paper ledger, NAV, reports/taa/; posts on rebalance days
 .venv/bin/python -m strategies.taa replay          # evaluation + PREREG criteria
 ```
 
 Env: `ALERT_WEBHOOK_URL` (Slack or Discord incoming webhook; unset → alerts print to stderr), `TIINGO_TOKEN` (build #1 prices),
-`HEALTHCHECK_URL` (workflow heartbeat).
+`HEALTHCHECK_URL` (workflow heartbeat), `SEC_USER_AGENT` (contact the SEC requires before it serves filing documents).
 Local timezone is America/Los_Angeles; everything stored is UTC.
 
 ## Layout
@@ -47,10 +51,11 @@ harness/            shared, strategy-agnostic: clock (UTC), http (retries), rawl
 strategies/carry/   build #2: tables.py (schemas) → ingest.py → signal.py (daily spread) → report.py
                     costs.py (cost model), prereg.py + PREREG.md (frozen evaluation), check.py (stale)
 strategies/taa/     build #1: tables → ingest (Tiingo/Yahoo) → signal (HAA) → paper (fills, NAV) → report; PREREG.md
+strategies/oddlot/  active: edgar (search, filings) → extract (terms, results) → paper (rules) → report; prereg.py + PREREG.md
 strategies/xs_gbm/  build #4 (not started)
 data/carry/<table>/YYYY-MM.csv   committed datasets      data/raw/carry/YYYY/MM/DD/   gz raw responses
 reports/carry/YYYY-MM-DD.md      daily reports (+ latest.md)
-.github/workflows/  carry-ingest, carry-report (both disabled 2026-12-23), taa-daily (no scheduler yet): all workflow_dispatch only; tests
+.github/workflows/  carry-ingest, carry-report (both disabled 2026-12-23), taa-daily (no scheduler yet), oddlot-daily: all workflow_dispatch only; tests
 bin/carry-local.sh  laptop backup writer (launchd/ has the plist); same store, dedupes with the GHA job
 research/           phase-1 corpus (read-only)
 ```
@@ -69,6 +74,8 @@ Every build follows the same shape: ingestion → signal → paper/live executio
 ## Data-source status (verified 2026-09-04)
 
 - Coinbase Advanced Trade public products endpoint: free, no key, gives hourly funding + dated futures. Primary.
+- SEC: `efts.sec.gov` search and `data.sec.gov` work with a generic client name. `www.sec.gov/Archives` returns 403 without a
+  declared contact, which is Luke's to set (`SEC_USER_AGENT`). Never fake a browser there. (2026-12-23)
 - cmegroup.com: blocks scripts and its terms prohibit automation. Never scrape it. CME closes come from Yahoo (unofficial, cross-check only).
 - Coinbase funding-history web page: 403 to scripts. We build our own history; outages lose hours permanently.
 - Yahoo Finance chart API: works from a laptop, returns 429 to GitHub runner IPs. Tiingo (free token) is build #1's primary.

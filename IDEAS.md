@@ -36,6 +36,8 @@ small caps); crowd positioning tends to be contrarian at extremes. Best fit is a
 
 ## Odd-lot tender offers (checked 2026-12-23, no returns looked at)
 
+**Picked by Luke and built 2026-12-23:** `strategies/oddlot/`, rules in its `PREREG.md`.
+
 **Idea:** some issuer buybacks accept holders of fewer than 100 shares in full while larger holders are prorated.
 Track every such offer from EDGAR, extract the terms, and paper-trade a 99-share position.
 

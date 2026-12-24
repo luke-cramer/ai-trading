@@ -5,6 +5,7 @@ picked three parallel builds. Phase 2 builds them one at a time on a shared harn
 
 | Build | Status | What it does |
 |---|---|---|
+| Odd-lot tender tracker | **running, paper (2026-12-24)** | Finds company buybacks that accept holders of under 100 shares in full, and paper-trades 99 shares of each. Rules in `strategies/oddlot/PREREG.md`. |
 | #2 Crypto carry measurement | **closed: KILL (2026-12-23)** | Logged Coinbase Derivatives hourly funding vs the same venue's dated-future basis. Net spread was -2.4 pp over the 60-day decision window against a +2 pp hurdle. Dataset kept in `data/carry/`; result in `strategies/carry/PREREG.md`. |
 | #1 ETF dual-momentum / TAA | **built, schedule off** | HAA-Balanced monthly rotation (8 offensive ETFs, IEF/BIL defensive, TIP canary), $10k paper ledger, pre-registered in `strategies/taa/PREREG.md`. Never ran unattended; review in `IDEAS.md`. |
 | #4 Cross-sectional GBM + LLM features | not started | Daily ranking of liquid US names, forward-only, paper first. |
@@ -14,6 +15,10 @@ Paper and logging only. No live brokerage, no real money, no leverage.
 ## How it runs
 
 GitHub Actions runs the jobs, cron-job.org triggers them, the repo is the database.
+
+- `oddlot-daily` finds new tender offers on EDGAR, reads terms and results, pulls closes, updates the paper ledger and
+  `reports/oddlot/latest.md`. It posts new offers, entries, results, anything a person must fill in, and the verdict.
+  Missed days heal themselves: search looks back 21 days and closes backfill.
 
 **`carry-ingest` and `carry-report` have been disabled since 2026-12-23.** Re-enable with `gh workflow enable <name>`.
 
@@ -38,23 +43,23 @@ the daily report landing 4.5 h late. It was removed on 2026-09-10; workflows are
    - Token: <https://github.com/settings/personal-access-tokens/new>. Name `carry-dispatch`, expiration
      1 year, Repository access → *Only select repositories* → `ai-trading`, Repository permissions →
      *Actions: Read and write*. Copy it; it lives only in cron-job.org.
-   - Two cronjobs, timezone **UTC**, method **POST**, body `{"ref":"main"}`, headers
+   - One cronjob, timezone **UTC**, method **POST**, body `{"ref":"main"}`, headers
      `Accept: application/vnd.github+json` and `Authorization: Bearer <token>`:
 
      | Title | URL | Schedule (UTC) |
      |---|---|---|
-     | carry-ingest | `https://api.github.com/repos/luke-cramer/ai-trading/actions/workflows/carry-ingest.yml/dispatches` | every 15 minutes |
-     | carry-report | `https://api.github.com/repos/luke-cramer/ai-trading/actions/workflows/carry-report.yml/dispatches` | 00:25 daily |
+     | oddlot-daily | `https://api.github.com/repos/luke-cramer/ai-trading/actions/workflows/oddlot-daily.yml/dispatches` | 00:25 daily |
 
    - A test run returns HTTP 204 (empty body) and a `workflow_dispatch` run appears in the Actions tab.
      Duplicate runs are harmless: rows dedupe on timestamp and the concurrency group serializes commits.
-   - Calendar the token expiry. When it lapses nothing runs; healthchecks will tell you within 90 minutes.
-   - Status: jobs 8426776 and 8426809 ran 2026-09-10 to 2026-12-23. Their workflows are disabled, so switch the jobs off too; token `carry-dispatch` expires 2027-09-10.
+   - Calendar the token expiry. When it lapses nothing runs, and only healthchecks will tell you.
+   - Status: jobs 8426776 and 8426809 ran 2026-09-10 to 2026-12-23. Their workflows are disabled. Switch 8426776 off and point 8426809
+     at `oddlot-daily.yml`; the saved token keeps working. Token `carry-dispatch` expires 2027-09-10.
      The cron-job.org URL field ignores browser autofill: click it and type. Test run is on the job edit page.
-2. **healthchecks.io** (free) as a dead man's switch. The ingest job pings a URL after every success (and
-   `/fail` on failure); if no ping arrives for 90 minutes healthchecks messages you. This is what catches
-   scheduler silence, which the in-job stale check cannot. Setup: create a check with period 10 min,
-   grace 80 min, add your Slack (or email) integration, then set the ping URL as the repo secret
+2. **healthchecks.io** (free) as a dead man's switch. `oddlot-daily` pings a URL after every success;
+   if a day passes without one, healthchecks messages you. This is what catches
+   scheduler silence, which the in-job stale check cannot. Setup: create a check with period 1 day,
+   grace 6 hours, add your Slack (or email) integration, then set the ping URL as the repo secret
    `HEALTHCHECK_URL`.
 
 ## Run locally
@@ -62,6 +67,11 @@ the daily report landing 4.5 h late. It was removed on 2026-09-10; workflows are
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pandas numpy pytest
 .venv/bin/python -m pytest -q
+.venv/bin/python -m strategies.oddlot ingest
+.venv/bin/python -m strategies.oddlot report --no-post
+.venv/bin/python -m strategies.oddlot replay
+.venv/bin/python -m strategies.oddlot terms --help     # fill in an offer by hand
+.venv/bin/python -m strategies.oddlot outcome --help   # record how an offer ended
 .venv/bin/python -m strategies.carry ingest
 .venv/bin/python -m strategies.carry report --no-post
 .venv/bin/python -m strategies.carry replay
@@ -87,11 +97,12 @@ Remove with `launchctl unload` on the same path. Log: `reports/carry-local.log` 
 
 ## What to watch
 
+- `reports/oddlot/latest.md`: verdict, paper positions, and a "Needs a person" list. An empty list means nothing to do.
 - `reports/carry/latest.md`: latest complete day, running mean net spread with a Newey-West 95% CI, hours
   missing, and the kill/go criteria checklist from `strategies/carry/PREREG.md`.
 - The webhook channel: one summary line per day, plus any failure or stale-data alert.
 - The Actions tab if the channel goes quiet for a day.
-- healthchecks.io will message you if ingest stops pinging for 90 minutes.
+- healthchecks.io will message you if the daily job stops, once its secret is set.
 
 Carry is closed, so its report no longer updates.
 
@@ -101,14 +112,20 @@ Carry is closed, so its report no longer updates.
    Discord incoming-webhook URL. Until then alerts print into the workflow log only.
 2. **Set the healthchecks secret** `HEALTHCHECK_URL` as described above. (cron-job.org dispatcher: done 2026-09-10.)
 3. The repo is public: never commit `.env`, tokens, or account details. Secrets live in GitHub settings only.
-4. **Build #1 needs a Tiingo token.** Free account at <https://www.tiingo.com>, copy the API token, add it as
-   repo secret `TIINGO_TOKEN`. Yahoo returns 429 to GitHub runner IPs, so without it `taa-daily` fails.
-5. Later builds will need accounts (Alpaca paper for #1 and #4). Nothing here needs one.
+4. **Set `SEC_USER_AGENT`**, for example `Name email@example.com`. The SEC refuses scripts that do not declare a contact.
+   Without it, offers are found but you fill in terms by hand.
+5. **Set `TIINGO_TOKEN`** for prices. Free account at <https://www.tiingo.com>, copy the API token, add it as
+   repo secret `TIINGO_TOKEN`. Yahoo returns 429 to GitHub runner IPs, so without it the odd-lot job gets no closes and `taa-daily` fails.
+6. Later builds will need accounts (Alpaca paper for #1 and #4). Nothing here needs one.
 
 ## Data sources
 
 | Table | Source | Cadence |
 |---|---|---|
+| `oddlot/offers`, `oddlot/amendments` | SEC EDGAR full-text search and company submissions API (free, no key) | daily |
+| `oddlot/terms`, `oddlot/outcomes` | SEC filing text, or filled in by hand | per offer |
+| `oddlot/prices` | Tiingo; Yahoo on a laptop | daily |
+| `oddlot/ledger` | derived paper trades | replayable |
 | `funding` | Coinbase Advanced Trade public products endpoint (all CDE perpetual-style futures) | hourly |
 | `dated` | same endpoint, BIT/ET dated futures | hourly |
 | `spot` | Coinbase Exchange ticker BTC-USD, ETH-USD | hourly |
