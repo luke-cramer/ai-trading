@@ -70,3 +70,16 @@ Phase 2 also requires a tax practitioner's read on §1256 treatment of funding p
 - BIT back months are illiquid (Oct-26 OI 683 on 2026-09-04); the front-month rule keeps us in the liquid contract.
 - GitHub Actions cron is best-effort; polling twice per hour with dedupe on `funding_time` tolerates delays
   up to ~50 minutes. Longer outages lose hours permanently (CDE's public history page blocks scripts).
+
+## Result (recorded 2026-12-23; nothing above was changed)
+
+**KILL.** The first 60 complete days ended 2026-11-08. The daily report said KILL from then on; nobody acted until 2026-12-23.
+
+| Window | Net spread, mean | Newey-West t | Days positive |
+|---|---|---|---|
+| Decision window, 60 complete days | -2.39 pp | -2.20 | 30% |
+| All 105 complete days to 2026-12-23 | -3.19 pp | -4.39 | 22% |
+
+GO needed at least +2 pp, a CI lower bound above 0, and 60% of days positive. All three failed. The gross spread was
+negative too (-0.44 pp and -0.83 pp), so lower costs would not have changed the verdict.
+`carry-ingest` and `carry-report` were disabled on 2026-12-23. The dataset stays in `data/carry/`.

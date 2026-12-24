@@ -1,7 +1,7 @@
 # ai-trading — project instructions
 
 Personal research harness for the three builds ranked in `REPORT.md` (phase-1 research spike; its
-conclusions are settled, do not re-litigate). Goals: learn, run a real system, small chance of modest profit.
+conclusions were re-opened by Luke on 2026-12-23, see `IDEAS.md`). Goals: learn, run a real system, small chance of modest profit.
 Build complexity is free (built with Claude); recurring cost, capital at risk, and babysitting time are not.
 
 ## Hard rules (override everything else)
@@ -9,7 +9,7 @@ Build complexity is free (built with Claude); recurring cost, capital at risk, a
 - **Paper / logging only.** Nothing touches a live brokerage or real money until Luke says so in a later
   session. **No leverage anywhere in the design, ever** (any future position must be fully collateralized at 1x).
 - **Never handle secrets.** Tell Luke which env vars / repo secrets to set. `.env` is gitignored; keep `.env.example` current.
-- **Build one thing to "running unattended" before touching the next.** Order: #2 carry measurement (live) → #1 ETF TAA → #4 cross-sectional GBM.
+- **Build one thing to "running unattended" before touching the next.** #2 carry is closed (KILL, 2026-12-23). What comes next is Luke's pick from `IDEAS.md`.
 - **Commit small logical batches straight to `main`.** No PRs. Data commits come from the `carry-bot` workflows.
 - **Scheduled jobs are idempotent**, store UTC, dedupe by timestamp, backfill what sources allow on restart. Gaps are recorded, never interpolated.
 - **Small logged data (CSV) is committed** so the dataset survives. Raw I/O of every automated run is gzipped under `data/raw/`.
@@ -50,7 +50,7 @@ strategies/taa/     build #1: tables → ingest (Tiingo/Yahoo) → signal (HAA) 
 strategies/xs_gbm/  build #4 (not started)
 data/carry/<table>/YYYY-MM.csv   committed datasets      data/raw/carry/YYYY/MM/DD/   gz raw responses
 reports/carry/YYYY-MM-DD.md      daily reports (+ latest.md)
-.github/workflows/  carry-ingest, carry-report, taa-daily: all workflow_dispatch only, fired by cron-job.org (15 min / 00:25 UTC / weekdays 22:45 UTC); tests
+.github/workflows/  carry-ingest, carry-report (both disabled 2026-12-23), taa-daily (no scheduler yet): all workflow_dispatch only; tests
 bin/carry-local.sh  laptop backup writer (launchd/ has the plist); same store, dedupes with the GHA job
 research/           phase-1 corpus (read-only)
 ```
