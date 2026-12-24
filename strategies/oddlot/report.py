@@ -83,7 +83,7 @@ def _store_verdict(verdict: str, ev: dict, at: datetime) -> None:
                            | dict(date=at.strftime("%Y-%m-%d"), verdict=verdict, accessions=" ".join(ev["accessions"]), recorded_at=iso(at))])
 
 
-def _status(o: dict, t: dict | None, entered: set, ended: set, split: bool) -> str:
+def _status(o: dict, t: dict | None, entered: set, ended: set, split: bool, today: str) -> str:
     why = paper.ineligible(o, t)
     if why:
         return why
@@ -91,7 +91,8 @@ def _status(o: dict, t: dict | None, entered: set, ended: set, split: bool) -> s
         return "left out: share split during the offer"
     if o["accession"] in entered:
         return "paper position"
-    return "ended, no entry" if o["accession"] in ended else "qualifies, no entry yet"
+    closed = o["accession"] in ended or today > paper.last_entry_date(t["expires"])
+    return "no entry: never cheap enough in time" if closed else "watching: not cheap enough yet"
 
 
 def render(d: dict[str, pd.DataFrame], ledger: list[dict], ev: dict, verdict: str, todo: list, unread: list, at: datetime) -> str:
@@ -119,7 +120,7 @@ def render(d: dict[str, pd.DataFrame], ledger: list[dict], ev: dict, verdict: st
     for o in sorted(d["offers"].to_dict("records"), key=lambda o: o["date"], reverse=True):
         t = first.get(o["accession"])
         span = "" if not t or not t["price_low"] else t["price_low"] if t["price_low"] == t["price_high"] else f"{t['price_low']} to {t['price_high']}"
-        out.append(f"| {o['date']} | {o['ticker']} | {span} | {t['expires'] if t else ''} | {_status(o, t, entered, ended, bool(t) and paper.split_during(o, t, d["prices"], last.get(o["accession"])))} | [{o['accession']}]({o['url']}) |")
+        out.append(f"| {o['date']} | {o['ticker']} | {span} | {t['expires'] if t else ''} | {_status(o, t, entered, ended, bool(t) and paper.split_during(o, t, d["prices"], last.get(o["accession"])), iso(at)[:10])} | [{o['accession']}]({o['url']}) |")
     return "\n".join(out) + "\n"
 
 

@@ -369,3 +369,8 @@ def test_empty_store_runs(store, monkeypatch):
     monkeypatch.setattr(ingest.edgar, "search", lambda *a: [])
     assert ingest.run(at=AT)["errors"] == []
     report.run(at=AT)
+
+
+def test_status_says_when_the_entry_window_has_passed():
+    status = lambda today: report._status(OFFER, TERMS, set(), set(), False, today)
+    assert status("2027-01-26").startswith("watching") and status("2027-01-27").startswith("no entry")
